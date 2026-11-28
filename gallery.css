@@ -77,6 +77,27 @@
   pointer-events: none;
 }
 
+.npc-gallery-dead { color: #ff686f; }
+
+.npc-gallery-dead-divider {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 2px 2px;
+  color: #dda4a6;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+}
+
+.npc-gallery-dead-divider::before,
+.npc-gallery-dead-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: #765258;
+}
+
 .npc-gallery-card > img {
   width: 100%;
   height: auto;

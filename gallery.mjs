@@ -257,7 +257,7 @@ async function editEntry(actor, saved = {}) {
       const name = data.get("name").trim();
       if (!name) throw new Error("Введите имя NPC.");
       const current = game.settings.get(ID, "entries");
-      const entry = { id: actor.id, name, img: actor.img };
+      const entry = { ...current[actor.id], id: actor.id, name, img: actor.img };
       for (const key of Object.keys(FACETS)) entry[key] = facetValues(data.getAll(key));
       await game.settings.set(ID, "entries", { ...current, [actor.id]: entry });
     } }], rejectClose: false
@@ -293,9 +293,13 @@ function card(entry, favorite) {
     element("small", { className: "npc-gallery-card-details" }, ...details));
   node.dataset.entryId = entry.id;
   if (organization) node.style.setProperty("--npc-card-outline", `hsl(${organizationHue(organization)} 60% 60%)`);
-  if (favorite) node.append(element("span", {
-    className: "npc-gallery-favorite", title: "В избранном", ariaLabel: "В избранном"
-  }, "★"));
+  if (entry.dead || favorite) {
+    const label = entry.dead ? "Погиб" : "В избранном";
+    node.append(element("span", {
+      className: entry.dead ? "npc-gallery-favorite npc-gallery-dead" : "npc-gallery-favorite",
+      title: label, ariaLabel: label
+    }, entry.dead ? "✕" : "★"));
+  }
   node.addEventListener("keydown", event => {
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
@@ -304,6 +308,13 @@ function card(entry, favorite) {
       clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2 }));
   });
   return node;
+}
+
+async function setDeathStatus(id, dead) {
+  if (!game.user.isGM) return;
+  const current = game.settings.get(ID, "entries");
+  if (!current[id]) return;
+  await game.settings.set(ID, "entries", { ...current, [id]: { ...current[id], dead } });
 }
 
 function bindCardMenu(grid, entriesById, refresh) {
@@ -324,6 +335,10 @@ function bindCardMenu(grid, entriesById, refresh) {
       condition: target => !game.settings.get(ID, "favorites").ids.includes(id(target)), callback: toggleFavorite },
     { name: "Убрать из избранного", icon: '<i class="fa-solid fa-star"></i>',
       condition: target => game.settings.get(ID, "favorites").ids.includes(id(target)), callback: toggleFavorite },
+    { name: "Пометить погибшим", icon: '<i class="fa-solid fa-xmark"></i>',
+      condition: target => game.user.isGM && !entry(target).dead, callback: target => setDeathStatus(id(target), true) },
+    { name: "Снять отметку о смерти", icon: '<i class="fa-solid fa-rotate-left"></i>',
+      condition: target => game.user.isGM && Boolean(entry(target).dead), callback: target => setDeathStatus(id(target), false) },
     { name: "Закрепить на экране", icon: '<i class="fa-solid fa-thumbtack"></i>',
       condition: target => !pinned()[id(target)], callback: target => {
         const offset = Object.keys(pinned()).length % 10;
@@ -374,7 +389,14 @@ class Gallery extends HandlebarsApplicationMixin(ApplicationV2) {
       const shown = all.filter(entry => query.every(term => normalize(entry.name).includes(term)) &&
         Object.entries(this.filters).every(([key, value]) => matchesFacet(entry, key, value)));
       if (first.checked) shown.sort((a, b) => Number(favorites.has(b.id)) - Number(favorites.has(a.id)));
-      grid.replaceChildren(...shown.map(entry => card(entry, favorites.has(entry.id))));
+      const living = shown.filter(entry => !entry.dead);
+      const dead = shown.filter(entry => entry.dead);
+      const renderCard = entry => card(entry, favorites.has(entry.id));
+      grid.replaceChildren(...living.map(renderCard));
+      if (dead.length) {
+        grid.append(element("div", { className: "npc-gallery-dead-divider", role: "separator",
+          ariaLabel: "Погибшие" }, "Погибшие"), ...dead.map(renderCard));
+      }
       status.textContent = shown.length ? `Найдено: ${shown.length}` : "Карточек нет";
     };
     bindCardMenu(grid, new Map(all.map(entry => [entry.id, entry])), refresh);
@@ -411,6 +433,34 @@ class Gallery extends HandlebarsApplicationMixin(ApplicationV2) {
 
 let gallery;
 
+const RELEASE_NOTES = {
+  en: ["What's new", "GMs can mark NPCs as deceased or remove the mark from the card menu.",
+    "Deceased NPCs show a red cross instead of a favorite star and always appear below a divider, including in search and filtered results.", "Got it"],
+  ru: ["Что нового", "ГМ может пометить NPC погибшим или снять отметку через меню карточки.",
+    "У погибших красный крестик вместо звезды. Они всегда идут под разделителем внизу, в том числе при поиске и фильтрации.", "Понятно"],
+  uk: ["Що нового", "Ведучий може позначити NPC загиблим або зняти позначку в меню картки.",
+    "Загиблі мають червоний хрестик замість зірки й завжди відображаються під роздільником унизу, зокрема в результатах пошуку та фільтрації.", "Зрозуміло"],
+  de: ["Was ist neu?", "Die Spielleitung kann NSC im Kartenmenü als verstorben markieren und die Markierung entfernen.",
+    "Verstorbene NSC zeigen ein rotes Kreuz statt eines Sterns und stehen auch bei Suche und Filtern unterhalb der Trennlinie.", "Verstanden"],
+  fr: ["Nouveautés", "Le MJ peut marquer un PNJ comme décédé ou retirer cette marque dans le menu de sa carte.",
+    "Les PNJ décédés portent une croix rouge à la place de l’étoile et restent en bas, sous un séparateur, même avec la recherche ou les filtres.", "Compris"],
+  es: ["Novedades", "El director de juego puede marcar un PNJ como fallecido o quitar la marca desde el menú de la tarjeta.",
+    "Los PNJ fallecidos muestran una cruz roja en lugar de la estrella y aparecen debajo de un separador, incluso en búsquedas y resultados filtrados.", "Entendido"]
+};
+
+async function showReleaseNotes() {
+  const version = game.modules.get(ID).version;
+  if (game.settings.get(ID, "lastSeenRelease") === version) return;
+  const language = game.i18n.lang.toLowerCase().split(/[-_]/)[0];
+  const [title, marking, sorting, close] = RELEASE_NOTES[language] ?? RELEASE_NOTES.en;
+  const content = element("div", {}, element("ul", {}, element("li", {}, marking), element("li", {}, sorting)));
+  await foundry.applications.api.DialogV2.prompt({
+    window: { title: `NPC Portrait Gallery ${version} · ${title}` },
+    content, rejectClose: false, ok: { label: close }
+  });
+  await game.settings.set(ID, "lastSeenRelease", version);
+}
+
 Hooks.once("init", () => {
   game.settings.register(ID, "entries", { scope: "world", config: false, type: Object, default: {}, onChange: () => {
     if (gallery?.rendered) gallery.render();
@@ -418,6 +468,7 @@ Hooks.once("init", () => {
   } });
   game.settings.register(ID, "pins", { scope: "client", config: false, type: Object, default: {}, onChange: renderPins });
   game.settings.register(ID, "cardSize", { scope: "user", config: false, type: String, default: "small" });
+  game.settings.register(ID, "lastSeenRelease", { scope: "user", config: false, type: String, default: "" });
   game.settings.register(ID, "favorites", { scope: "user", config: false, type: Object,
     default: { ids: [], first: false } });
 });
@@ -425,6 +476,7 @@ Hooks.once("init", () => {
 Hooks.once("ready", () => {
   renderPins();
   window.addEventListener("resize", renderPins);
+  void showReleaseNotes().catch(error => console.error(`${ID} | Release notes`, error));
 });
 
 Hooks.on("renderSceneControls", (_app, html) => {
